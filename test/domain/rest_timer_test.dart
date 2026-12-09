@@ -42,12 +42,13 @@ void main() {
       appStateProvider.overrideWithValue(state),
       initialRestTimerProvider.overrideWithValue(restored),
     ]);
-    expect(c2.read(restTimerProvider)!.millisecondsSinceEpoch, end.millisecondsSinceEpoch);
+    final restoredEnd = c2.read(restTimerProvider)!;
+    expect(restoredEnd.millisecondsSinceEpoch, end.millisecondsSinceEpoch);
     expect(c2.read(restTimerProvider.notifier).totalSec, 90);
 
     c2.read(restTimerProvider.notifier).extend(30);
     expect(c2.read(restTimerProvider.notifier).totalSec, 120);
-    expect(c2.read(restTimerProvider)!.difference(end).inSeconds, 30);
+    expect(c2.read(restTimerProvider)!.difference(restoredEnd).inMilliseconds, 30000);
 
     c2.read(restTimerProvider.notifier).stop();
     await Future<void>.delayed(Duration.zero);
