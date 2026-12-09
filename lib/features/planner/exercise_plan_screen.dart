@@ -56,7 +56,7 @@ class ExercisePlanScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(name),
+        title: Text(trName(name)),
         actions: [IconButton(tooltip: tr('Задать для всех недель'), icon: const Icon(Icons.playlist_add_check), onPressed: editAll)],
       ),
       bottomNavigationBar: SafeArea(

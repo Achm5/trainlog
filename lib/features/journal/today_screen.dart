@@ -33,7 +33,20 @@ class TodayScreen extends ConsumerWidget {
     final week = weeks.where((w) => w.startDate == ymd(weekStart(now))).firstOrNull;
     final doneDayIds = {
       for (final h in history)
-        if (week != null && h.session.programWeekId == week.id && h.session.programDayId != null) h.session.programDayId!,
+        if (week != null &&
+            h.session.status == 'completed' &&
+            h.session.programWeekId == week.id &&
+            h.session.programDayId != null)
+          h.session.programDayId!,
+    };
+    // День, тренировка которого начата, но не завершена: не «выполнен».
+    final openDayIds = {
+      for (final h in history)
+        if (week != null &&
+            h.session.status != 'completed' &&
+            h.session.programWeekId == week.id &&
+            h.session.programDayId != null)
+          h.session.programDayId!,
     };
 
     Future<void> start(ProgramDay d) async {
@@ -137,10 +150,12 @@ class TodayScreen extends ConsumerWidget {
                 child: ListTile(
                   leading: Icon(doneDayIds.contains(d.id)
                       ? Icons.check_circle
-                      : (d.weekday == now.weekday ? Icons.today : Icons.calendar_today_outlined)),
+                      : openDayIds.contains(d.id)
+                          ? Icons.timelapse
+                          : (d.weekday == now.weekday ? Icons.today : Icons.calendar_today_outlined)),
                   title: Text(d.name.isEmpty ? weekdayFull[d.weekday - 1] : trName(d.name)),
                   subtitle: Text(d.weekday == now.weekday ? tr('Сегодня') : weekdayFull[d.weekday - 1]),
-                  trailing: doneDayIds.contains(d.id)
+                  trailing: doneDayIds.contains(d.id) || openDayIds.contains(d.id)
                       ? TextButton(onPressed: () => start(d), child: Text(tr('Открыть')))
                       : (d.weekday == now.weekday
                           ? FilledButton(onPressed: () => start(d), child: Text(tr('Начать')))

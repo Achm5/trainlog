@@ -427,6 +427,8 @@ class _ExerciseCard extends ConsumerWidget {
                       ..hideCurrentSnackBar()
                       ..showSnackBar(SnackBar(
                         duration: const Duration(seconds: 4),
+                        // Со кнопкой действия SnackBar по умолчанию не исчезает сам и закрывает «Завершить».
+                        persist: false,
                         content: Text(tr('{0}: подход отмечен по плану', [trName(view.exercise.name)])),
                         action: SnackBarAction(
                           label: tr('Отменить'),

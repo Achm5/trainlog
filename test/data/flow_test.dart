@@ -327,4 +327,15 @@ void main() {
     expect(saved.take(3).map((s) => s.status).toList(), ['failed', 'minor_miss', 'done']);
     expect(saved[0].weightReduced, isTrue);
   });
+
+  test('список дня обновляется после правки плана упражнения', () async {
+    final p = await program();
+    final week = (await planner.weeksOf(p.programId)).first;
+    final stream = planner.watchDayExercises(p.dayId);
+    expect((await stream.first).single.plans.firstWhere((v) => v.week.id == week.id).plan.weightKg, isNull);
+    final plan = (await planner.plansOf(p.pdeId)).firstWhere((v) => v.week.id == week.id).plan;
+    await planner.updatePlan(plan.id, const ExerciseWeekPlansCompanion(weightKg: Value(100), isManual: Value(true)));
+    final after = await stream.first;
+    expect(after.single.plans.firstWhere((v) => v.week.id == week.id).plan.weightKg, 100);
+  });
 }

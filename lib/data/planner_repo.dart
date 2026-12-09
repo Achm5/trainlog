@@ -368,20 +368,25 @@ class PlannerRepo {
 
   // ---------- Упражнения дня ----------
 
-  Stream<List<DayExerciseView>> watchDayExercises(int dayId) {
+  /// Упражнения дня с планом по неделям. Следит и за строками плана: правка веса
+  /// на экране упражнения сразу видна в списке дня.
+  Stream<List<DayExerciseView>> watchDayExercises(int dayId) => db
+      .customSelect('SELECT 1', readsFrom: {db.programDayExercises, db.exercises, db.exerciseWeekPlans, db.programWeeks})
+      .watch()
+      .asyncMap((_) => _dayExerciseViews(dayId));
+
+  Future<List<DayExerciseView>> _dayExerciseViews(int dayId) async {
     final q = db.select(db.programDayExercises).join([
       innerJoin(db.exercises, db.exercises.id.equalsExp(db.programDayExercises.exerciseId)),
     ])
       ..where(db.programDayExercises.programDayId.equals(dayId))
       ..orderBy([OrderingTerm.asc(db.programDayExercises.sortOrder)]);
-    return q.watch().asyncMap((rows) async {
-      final out = <DayExerciseView>[];
-      for (final r in rows) {
-        final pde = r.readTable(db.programDayExercises);
-        out.add(DayExerciseView(pde, r.readTable(db.exercises), await plansOf(pde.id)));
-      }
-      return out;
-    });
+    final out = <DayExerciseView>[];
+    for (final r in await q.get()) {
+      final pde = r.readTable(db.programDayExercises);
+      out.add(DayExerciseView(pde, r.readTable(db.exercises), await plansOf(pde.id)));
+    }
+    return out;
   }
 
   Future<List<ProgramDayExercise>> dayExercises(int dayId) => (db.select(db.programDayExercises)
