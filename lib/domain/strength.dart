@@ -43,10 +43,33 @@ SetStatus statusForShortfall(int miss) {
 }
 
 /// Статус подхода. Для свободной тренировки ([plannedRepsMin] == null) статус не считается.
-SetStatus? setStatus({required int? plannedRepsMin, required int? actualReps, bool skipped = false}) {
+///
+/// Если вес ниже планового, повторы пересчитываются в «эквивалент на плановом весе»
+/// ([equivalentReps]): подход с весом 0 или сильно сниженным весом не засчитывается
+/// как выполненный, даже если повторы набраны.
+SetStatus? setStatus({
+  required int? plannedRepsMin,
+  required int? actualReps,
+  bool skipped = false,
+  double? plannedWeightKg,
+  double? actualWeightKg,
+}) {
   if (skipped) return SetStatus.skipped;
   if (plannedRepsMin == null || actualReps == null) return null;
-  return statusForShortfall(shortfall(plannedRepsMin, actualReps));
+  final byReps = shortfall(plannedRepsMin, actualReps);
+  if (!isWeightReduced(plannedWeightKg, actualWeightKg)) return statusForShortfall(byReps);
+  final eq = equivalentReps(plannedWeightKg: plannedWeightKg!, actualWeightKg: actualWeightKg!, actualReps: actualReps);
+  final byLoad = plannedRepsMin - eq.floor();
+  return statusForShortfall(byLoad > byReps ? byLoad : byReps);
+}
+
+/// Сколько повторов на плановом весе соответствует подходу со сниженным весом
+/// (по Эпли: равный расчётный 1ПМ). Может быть отрицательным при очень малом весе.
+double equivalentReps({required double plannedWeightKg, required double actualWeightKg, required int actualReps}) {
+  if (plannedWeightKg <= 0) return actualReps.toDouble();
+  final e1rm = actualWeightKg * (1 + actualReps / 30);
+  // Небольшой допуск, чтобы 0,1 повтора от округления не портили статус.
+  return 30 * (e1rm / plannedWeightKg - 1) + 1e-6;
 }
 
 /// Флаг «вес снижен»: фактический вес ниже планового.

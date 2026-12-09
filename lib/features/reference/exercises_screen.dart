@@ -2,7 +2,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/app_state.dart';
 import '../../data/reference_repo.dart';
+import '../../domain/sorting.dart';
+import '../../data/database.dart';
 import '../../providers.dart';
 import '../common.dart';
 import 'package:trainlog/i18n.dart';
@@ -23,6 +26,22 @@ class _ExercisesScreenState extends ConsumerState<ExercisesScreen> {
   int? _equipmentId;
   String? _kind;
   bool _archived = false;
+
+  /// Порядок списка: по алфавиту или по основной группе мышц сверху вниз.
+  bool _byMuscle = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.read(appStateProvider).get(stateExerciseSort).then((v) {
+      if (mounted && v == 'muscle') setState(() => _byMuscle = true);
+    });
+  }
+
+  void _setSort(bool byMuscle) {
+    setState(() => _byMuscle = byMuscle);
+    ref.read(appStateProvider).set(stateExerciseSort, byMuscle ? 'muscle' : 'alpha');
+  }
 
   bool _match(ExerciseView v) {
     final e = v.exercise;
@@ -48,6 +67,16 @@ class _ExercisesScreenState extends ConsumerState<ExercisesScreen> {
       appBar: AppBar(
         title: Text(widget.pickMode ? tr('Выбор упражнения') : tr('Упражнения')),
         actions: [
+          PopupMenuButton<bool>(
+            tooltip: tr('Порядок списка'),
+            icon: const Icon(Icons.sort),
+            initialValue: _byMuscle,
+            onSelected: _setSort,
+            itemBuilder: (c) => [
+              CheckedPopupMenuItem(value: false, checked: !_byMuscle, child: Text(tr('По алфавиту'))),
+              CheckedPopupMenuItem(value: true, checked: _byMuscle, child: Text(tr('По группам мышц'))),
+            ],
+          ),
           if (!widget.pickMode)
             IconButton(
               tooltip: _archived ? tr('Скрыть архивные') : tr('Показать архивные'),
@@ -104,11 +133,14 @@ class _ExercisesScreenState extends ConsumerState<ExercisesScreen> {
               builder: (list) {
                 final items = list.where(_match).toList();
                 if (items.isEmpty) return Center(child: Text(tr('Ничего не найдено')));
+                final rows = _byMuscle ? _grouped(items, muscles) : [for (final v in items) _Row.item(v)];
                 return ListView.builder(
                   padding: const EdgeInsets.only(bottom: 88),
-                  itemCount: items.length,
+                  itemCount: rows.length,
                   itemBuilder: (c, i) {
-                    final v = items[i];
+                    final r = rows[i];
+                    if (r.header != null) return _SectionHeader(r.header!, count: r.count);
+                    final v = r.item!;
                     final e = v.exercise;
                     final ms = [...v.muscles]..sort((a, b) => b.share.compareTo(a.share));
                     return ListTile(
@@ -118,7 +150,7 @@ class _ExercisesScreenState extends ConsumerState<ExercisesScreen> {
                         ms.map((m) => '${muscleNames[m.muscleGroupId] ?? ''} ${m.share.toString().replaceAll('.', decSep)}').join(', '),
                       ].join(' · ')),
                       trailing: widget.pickMode
-                          ? null
+                          ? const Icon(Icons.add_circle_outline)
                           : (e.baseExerciseId != null ? const Icon(Icons.subdirectory_arrow_right, size: 18) : null),
                       onTap: () => widget.pickMode ? Navigator.of(context).pop(e.id) : context.push('/exercise/${e.id}'),
                     );
@@ -127,6 +159,65 @@ class _ExercisesScreenState extends ConsumerState<ExercisesScreen> {
               },
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Строка списка: заголовок группы мышц или упражнение.
+class _Row {
+  const _Row.header(this.header, this.count) : item = null;
+  const _Row.item(this.item)
+      : header = null,
+        count = 0;
+  final String? header;
+  final int count;
+  final ExerciseView? item;
+}
+
+/// Упражнения по основной группе мышц (наибольшая доля); группы сверху вниз, внутри — по алфавиту.
+List<_Row> _grouped(List<ExerciseView> items, List<MuscleGroup> muscles) {
+  final nameOf = {for (final m in muscles) m.id: m.name};
+  final byGroup = <String, List<ExerciseView>>{};
+  for (final v in items) {
+    final primary = primaryMuscle({
+      for (final m in v.muscles)
+        if (nameOf[m.muscleGroupId] != null) nameOf[m.muscleGroupId]!: m.share,
+    });
+    byGroup.putIfAbsent(primary ?? '', () => []).add(v);
+  }
+  final keys = byGroup.keys.toList()
+    ..sort((a, b) {
+      if (a.isEmpty != b.isEmpty) return a.isEmpty ? 1 : -1;
+      return compareAnatomical(a, b, shown: trName);
+    });
+  return [
+    for (final k in keys) ...[
+      _Row.header(k.isEmpty ? tr('Без группы мышц') : trName(k), byGroup[k]!.length),
+      for (final v in byGroup[k]!) _Row.item(v),
+    ],
+  ];
+}
+
+class _SectionHeader extends StatelessWidget {
+  const _SectionHeader(this.text, {required this.count});
+  final String text;
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      color: scheme.surfaceContainerLow,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(text.toUpperCase(),
+                style: Theme.of(context).textTheme.labelLarge?.copyWith(color: scheme.primary, letterSpacing: 0.6)),
+          ),
+          Text('$count', style: Theme.of(context).textTheme.labelMedium?.copyWith(color: scheme.onSurfaceVariant)),
         ],
       ),
     );

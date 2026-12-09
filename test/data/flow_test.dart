@@ -289,4 +289,42 @@ void main() {
     expect(view.previous!.summary, '102,5 × 6');
     expect(view.previous!.date, DateTime.utc(2026, 11, 5));
   });
+
+  test('удаление дня: план дня удаляется, журнал остаётся без ссылки, последний день не удаляется', () async {
+    final p = await program();
+    final week = (await planner.weeksOf(p.programId)).first;
+    final sid = await journal.startPlannedSession(dayId: p.dayId, weekId: week.id, date: DateTime.utc(2026, 11, 16));
+    final set = (await db.select(db.setLogs).get()).first;
+    await journal.completeAsPlanned(set.id, targetRir: 2);
+
+    expect(await planner.deleteDay(p.dayId), isTrue);
+    final days = await planner.daysOf(p.programId);
+    expect(days.map((d) => d.weekday).toList(), [3, 5]);
+    expect(await (db.select(db.programDayExercises)..where((e) => e.id.equals(p.pdeId))).get(), isEmpty);
+    expect(await db.select(db.exerciseWeekPlans).get(), isEmpty);
+    // Сессия и подходы сохранились, связь с днём обнулена.
+    final session = await journal.session(sid);
+    expect(session.programDayId, isNull);
+    expect((await db.select(db.setLogs).get()).where((s) => s.reps != null), hasLength(1));
+
+    expect(await planner.deleteDay(days[0].id), isTrue);
+    expect(await planner.deleteDay(days[1].id), isFalse); // последний день остаётся
+    expect(await planner.daysOf(p.programId), hasLength(1));
+  });
+
+  test('снижение веса до нуля не засчитывает подход как выполненный', () async {
+    final p = await program();
+    final week = (await planner.weeksOf(p.programId)).first;
+    await planner.updatePde(
+        p.pdeId, const ProgramDayExercisesCompanion(loadMode: Value('linear'), startWeightKg: Value(100), weeklyStepKg: Value(2.5)));
+    await journal.startPlannedSession(dayId: p.dayId, weekId: week.id, date: DateTime.utc(2026, 11, 16));
+    final sets = await (db.select(db.setLogs)..orderBy([(s) => OrderingTerm.asc(s.setNo)])).get();
+    expect(sets.first.plannedWeightKg, 100);
+    await journal.saveSet(sets[0].id, weightKg: 0, reps: 5, rir: 2);
+    await journal.saveSet(sets[1].id, weightKg: 95, reps: 5, rir: 2);
+    await journal.saveSet(sets[2].id, weightKg: 100, reps: 5, rir: 2);
+    final saved = await (db.select(db.setLogs)..orderBy([(s) => OrderingTerm.asc(s.setNo)])).get();
+    expect(saved.take(3).map((s) => s.status).toList(), ['failed', 'minor_miss', 'done']);
+    expect(saved[0].weightReduced, isTrue);
+  });
 }

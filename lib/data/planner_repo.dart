@@ -340,6 +340,22 @@ class PlannerRepo {
         ..orderBy([(d) => OrderingTerm.asc(d.weekday)]))
       .get();
 
+  /// Удаляет тренировочный день программы вместе с его упражнениями и планом по неделям.
+  /// Журнал не трогается: у сессий этого дня обнуляется ссылка на день (ON DELETE SET NULL).
+  /// Последний день удалить нельзя — программа без дней не имеет смысла.
+  Future<bool> deleteDay(int dayId) => db.transaction(() async {
+        final day = await (db.select(db.programDays)..where((d) => d.id.equals(dayId))).getSingleOrNull();
+        if (day == null) return false;
+        final count = await (db.selectOnly(db.programDays)
+              ..addColumns([db.programDays.id.count()])
+              ..where(db.programDays.programId.equals(day.programId)))
+            .map((r) => r.read(db.programDays.id.count()) ?? 0)
+            .getSingle();
+        if (count <= 1) return false;
+        await (db.delete(db.programDays)..where((d) => d.id.equals(dayId))).go();
+        return true;
+      });
+
   Future<void> renameDay(int dayId, String name) =>
       (db.update(db.programDays)..where((d) => d.id.equals(dayId))).write(ProgramDaysCompanion(name: Value(name)));
 

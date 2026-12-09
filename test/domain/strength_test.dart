@@ -48,6 +48,23 @@ void main() {
       expect(setStatus(plannedRepsMin: 8, actualReps: null, skipped: true), SetStatus.skipped);
       expect(setStatus(plannedRepsMin: null, actualReps: 8), isNull);
     });
+
+    test('сниженный вес ухудшает статус подхода', () {
+      // Вес 0 при плане 100 кг × 8 — провал, а не «выполнен».
+      expect(setStatus(plannedRepsMin: 8, actualReps: 8, plannedWeightKg: 100, actualWeightKg: 0), SetStatus.failed);
+      // Половина веса — провал.
+      expect(setStatus(plannedRepsMin: 8, actualReps: 8, plannedWeightKg: 100, actualWeightKg: 50), SetStatus.failed);
+      // −5% при тех же повторах — небольшой недобор.
+      expect(setStatus(plannedRepsMin: 8, actualReps: 8, plannedWeightKg: 100, actualWeightKg: 95), SetStatus.minorMiss);
+      // −2,5 кг, но на 1 повтор больше — выполнено.
+      expect(setStatus(plannedRepsMin: 8, actualReps: 9, plannedWeightKg: 100, actualWeightKg: 97.5), SetStatus.done);
+      // Вес не ниже плана — считается только по повторам.
+      expect(setStatus(plannedRepsMin: 8, actualReps: 8, plannedWeightKg: 100, actualWeightKg: 100), SetStatus.done);
+      // Нет планового веса (упражнение с собственным весом) — только повторы.
+      expect(setStatus(plannedRepsMin: 8, actualReps: 8, plannedWeightKg: null, actualWeightKg: 0), SetStatus.done);
+      expect(setStatus(plannedRepsMin: 8, actualReps: 8, plannedWeightKg: 0, actualWeightKg: 0), SetStatus.done);
+    });
+
     test('флаг «вес снижен»', () {
       expect(isWeightReduced(100, 97.5), isTrue);
       expect(isWeightReduced(100, 100), isFalse);

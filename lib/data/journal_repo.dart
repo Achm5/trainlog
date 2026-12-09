@@ -233,7 +233,14 @@ class JournalRepo {
     final s = await (db.select(db.setLogs)..where((x) => x.id.equals(setId))).getSingle();
     final settings = await db.getSettings();
     final warm = isWarmup ?? s.isWarmup;
-    final status = warm ? null : setStatus(plannedRepsMin: s.plannedReps, actualReps: reps);
+    final status = warm
+        ? null
+        : setStatus(
+            plannedRepsMin: s.plannedReps,
+            actualReps: reps,
+            plannedWeightKg: s.plannedWeightKg,
+            actualWeightKg: weightKg,
+          );
     final e1rm = warm || weightKg == null
         ? null
         : epley1rm(weight: weightKg, reps: reps, rir: rir, useRir: settings.e1rmUseRir);

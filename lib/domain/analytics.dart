@@ -81,3 +81,27 @@ WeekAggregates aggregateWeek(Iterable<SetFact> facts) {
   }
   return out;
 }
+
+/// Выполнение плана по подходам: выполненные (включая небольшой недобор), частичные,
+/// проваленные и пропущенные рабочие подходы плана.
+class PlanAdherence {
+  const PlanAdherence({required this.done, required this.partial, required this.failed, this.skipped = 0});
+  final int done;
+  final int partial;
+  final int failed;
+  final int skipped;
+
+  int get total => done + partial + failed + skipped;
+
+  /// Доля выполненных, %; null — подходов нет.
+  double? get donePct => total == 0 ? null : done / total * 100;
+
+  /// Верхние границы стопки «выполнено / частично / провал» в процентах (пропуски — до 100).
+  List<double> stackShares() {
+    if (total == 0) return const [0, 0, 0];
+    final a = done / total * 100;
+    final b = a + partial / total * 100;
+    final c = b + failed / total * 100;
+    return [a, b, c];
+  }
+}

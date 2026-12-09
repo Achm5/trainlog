@@ -193,6 +193,22 @@ class _DayTab extends ConsumerWidget {
     if (context.mounted) toast(context, tr('Скопировано упражнений: {0} → {1}', [n, weekdayFull[target.weekday - 1]]));
   }
 
+  /// Удаляет день из программы: упражнения и план этого дня во всех неделях.
+  Future<void> _deleteDay(BuildContext context, WidgetRef ref, int count) async {
+    final name = weekdayFull[day.weekday - 1];
+    final ok = await confirm(
+      context,
+      tr('Удалить день «{0}»?', [name]),
+      message: count == 0
+          ? tr('День будет убран из плана во всех неделях.')
+          : tr('Будут удалены упражнения дня ({0}) и их план во всех неделях. Прошедшие тренировки останутся в журнале.', [count]),
+      ok: tr('Удалить'),
+    );
+    if (!ok) return;
+    final done = await ref.read(plannerRepoProvider).deleteDay(day.id);
+    if (context.mounted) toast(context, done ? tr('День «{0}» удалён', [name]) : tr('Нельзя удалить единственный день'));
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final planner = ref.read(plannerRepoProvider);
@@ -222,6 +238,27 @@ class _DayTab extends ConsumerWidget {
               leading: Icon(over ? Icons.warning_amber : Icons.timer_outlined,
                   color: over ? Theme.of(context).colorScheme.error : null),
               title: Text(tr('Расчётная длительность: {0} из {1} мин', [formatDuration(sec), program.timeLimitMin])),
+              trailing: PopupMenuButton<String>(
+                tooltip: tr('Действия с днём'),
+                icon: const Icon(Icons.more_horiz),
+                onSelected: (a) async {
+                  switch (a) {
+                    case 'copy':
+                      await _copyDay(context, ref, items.length);
+                    case 'delete':
+                      await _deleteDay(context, ref, items.length);
+                  }
+                },
+                itemBuilder: (c) => [
+                  if (items.isNotEmpty && days.length > 1)
+                    PopupMenuItem(value: 'copy', child: Text(tr('Скопировать день в другой'))),
+                  PopupMenuItem(
+                    value: 'delete',
+                    enabled: days.length > 1,
+                    child: Text(days.length > 1 ? tr('Удалить день из плана') : tr('Нельзя удалить единственный день')),
+                  ),
+                ],
+              ),
             ),
             if (over)
               Card(

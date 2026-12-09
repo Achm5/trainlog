@@ -10,6 +10,7 @@ import 'data/app_state.dart';
 import 'data/database.dart';
 import 'data/nutrition_repo.dart';
 import 'data/rules_repo.dart';
+import 'domain/rest_timer.dart';
 import 'providers.dart';
 import 'services/notifications.dart';
 import 'package:trainlog/i18n.dart';
@@ -40,6 +41,8 @@ Future<void> main() async {
   final savedTabs = await state.get(stateNavTabs);
   final overtrainingOn = await state.get(stateOvertrainingWarning) != '0';
   final workoutNotificationOn = await state.get(stateWorkoutNotification) != '0';
+  // Отсчёт отдыха переживает перезапуск: уведомление об окончании уже запланировано системой.
+  final restTimer = RestTimerSnapshot.decode(await state.get(stateRestTimer), DateTime.now());
   // Уведомление о ходе тренировки могло остаться от закрытого приложения; экран тренировки покажет его снова.
   await NotificationService.instance.cancelWorkout();
 
@@ -51,6 +54,7 @@ Future<void> main() async {
         initialNavTabsProvider.overrideWithValue(savedTabs.split(',').where((t) => t.isNotEmpty).toSet()),
       initialOvertrainingProvider.overrideWithValue(overtrainingOn),
       initialWorkoutNotificationProvider.overrideWithValue(workoutNotificationOn),
+      initialRestTimerProvider.overrideWithValue(restTimer),
     ],
     child: const TrainLogApp(),
   ));

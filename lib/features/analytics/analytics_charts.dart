@@ -3,7 +3,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/analytics_repo.dart';
 import '../../data/database.dart';
+import '../../domain/analytics.dart';
 import '../../domain/dates.dart';
+import '../../domain/strength.dart';
+import '../common.dart';
 import 'package:trainlog/i18n.dart';
 
 const colorGood = Color(0xFF2E9E4F);
@@ -176,37 +179,47 @@ class VolumeChart extends StatelessWidget {
 
 /// Выполнение плана: доли зелёных / жёлтых / красных подходов по неделям.
 class AdherenceChart extends StatelessWidget {
-  const AdherenceChart({super.key, required this.rows});
+  const AdherenceChart({super.key, required this.rows, this.skipped = const []});
   final List<ExerciseStatView> rows;
+  final List<SkippedSetsRow> skipped;
 
   @override
   Widget build(BuildContext context) {
-    final done = <String, int>{}, partial = <String, int>{}, failed = <String, int>{};
+    final done = <String, int>{}, partial = <String, int>{}, failed = <String, int>{}, skip = <String, int>{};
     for (final r in rows) {
       final w = r.stat.weekStart;
       done[w] = (done[w] ?? 0) + r.stat.setsDone;
       partial[w] = (partial[w] ?? 0) + r.stat.setsPartial;
       failed[w] = (failed[w] ?? 0) + r.stat.setsFailed;
     }
-    final weeks = continuousWeeks(rows.map((r) => r.stat.weekStart));
+    for (final r in skipped) {
+      skip[r.weekStart] = (skip[r.weekStart] ?? 0) + r.sets;
+    }
+    final weeks = continuousWeeks([...rows.map((r) => r.stat.weekStart), ...skip.keys]);
+    final skipColor = statusColor(SetStatus.skipped, context);
     return WeekBarChart(
       weeks: weeks,
       minY: 0,
       maxY: 100,
       rods: (i, w) {
-        final d = done[weeks[i]] ?? 0, p = partial[weeks[i]] ?? 0, f = failed[weeks[i]] ?? 0;
-        final total = d + p + f;
-        if (total == 0) return BarChartRodData(toY: 0, width: w);
-        final a = d / total * 100, b = a + p / total * 100;
+        final a = PlanAdherence(
+          done: done[weeks[i]] ?? 0,
+          partial: partial[weeks[i]] ?? 0,
+          failed: failed[weeks[i]] ?? 0,
+          skipped: skip[weeks[i]] ?? 0,
+        );
+        if (a.total == 0) return BarChartRodData(toY: 0, width: w);
+        final s = a.stackShares();
         return BarChartRodData(
           toY: 100,
           width: w,
           color: Colors.transparent,
           borderRadius: BorderRadius.zero,
           rodStackItems: [
-            BarChartRodStackItem(0, a, colorGood),
-            BarChartRodStackItem(a, b, colorWarn),
-            BarChartRodStackItem(b, 100, colorBad),
+            BarChartRodStackItem(0, s[0], colorGood),
+            BarChartRodStackItem(s[0], s[1], colorWarn),
+            BarChartRodStackItem(s[1], s[2], colorBad),
+            BarChartRodStackItem(s[2], 100, skipColor),
           ],
         );
       },

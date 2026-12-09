@@ -11,6 +11,8 @@ import 'data/reference_repo.dart';
 import 'data/rules_repo.dart';
 import 'domain/dates.dart';
 import 'domain/planning.dart';
+import 'domain/rest_timer.dart';
+import 'domain/sorting.dart';
 import 'services/notifications.dart';
 import 'services/off_client.dart';
 import 'package:trainlog/i18n.dart';
@@ -24,10 +26,28 @@ final settingsProvider = StreamProvider<Setting>((ref) => ref.watch(databaseProv
 
 final referenceRepoProvider = Provider<ReferenceRepo>((ref) => ReferenceRepo(ref.watch(databaseProvider)));
 
-final muscleGroupsProvider = StreamProvider<List<MuscleGroup>>((ref) => ref.watch(referenceRepoProvider).watchMuscleGroups());
-final equipmentProvider = StreamProvider<List<EquipmentItem>>((ref) => ref.watch(referenceRepoProvider).watchEquipment());
-final exercisesProvider = StreamProvider.family<List<ExerciseView>, bool>(
-    (ref, includeArchived) => ref.watch(referenceRepoProvider).watchExercises(includeArchived: includeArchived));
+/// Группы мышц сверху вниз по телу (свои — в конце по алфавиту).
+final muscleGroupsProvider = StreamProvider<List<MuscleGroup>>((ref) {
+  ref.watch(localeProvider);
+  return ref.watch(referenceRepoProvider).watchMuscleGroups().map(
+      (list) => [...list]..sort((a, b) => compareAnatomical(a.name, b.name, shown: trName)));
+});
+
+/// Оборудование по алфавиту на языке интерфейса.
+final equipmentProvider = StreamProvider<List<EquipmentItem>>((ref) {
+  ref.watch(localeProvider);
+  return ref
+      .watch(referenceRepoProvider)
+      .watchEquipment()
+      .map((list) => [...list]..sort((a, b) => compareAlpha(trName(a.name), trName(b.name))));
+});
+
+/// Упражнения по алфавиту на языке интерфейса.
+final exercisesProvider = StreamProvider.family<List<ExerciseView>, bool>((ref, includeArchived) {
+  ref.watch(localeProvider);
+  return ref.watch(referenceRepoProvider).watchExercises(includeArchived: includeArchived).map((list) =>
+      [...list]..sort((a, b) => compareAlpha(trName(a.exercise.name), trName(b.exercise.name))));
+});
 
 final programsProvider = StreamProvider<List<Program>>((ref) => ref.watch(plannerRepoProvider).watchPrograms());
 final activeProgramProvider = StreamProvider<Program?>((ref) => ref.watch(plannerRepoProvider).watchActiveProgram());
@@ -54,9 +74,17 @@ final sessionExercisesProvider = StreamProvider.family<List<SessionExerciseView>
     (ref, id) => ref.watch(journalRepoProvider).watchSessionExercises(id));
 
 /// Таймер отдыха: момент окончания или null, если таймер не запущен.
+/// Таймер, восстановленный из служебного состояния при запуске (см. main()).
+final initialRestTimerProvider = Provider<RestTimerSnapshot?>((ref) => null);
+
 class RestTimer extends Notifier<DateTime?> {
   @override
-  DateTime? build() => null;
+  DateTime? build() {
+    final saved = ref.read(initialRestTimerProvider);
+    if (saved == null) return null;
+    totalSec = saved.totalSec;
+    return saved.end;
+  }
 
   bool _permissionAsked = false;
 
@@ -69,6 +97,7 @@ class RestTimer extends Notifier<DateTime?> {
     totalSec = seconds;
     final end = DateTime.now().add(Duration(seconds: seconds));
     state = end;
+    _persist(RestTimerSnapshot(end: end, totalSec: seconds).encode());
     () async {
       if (!_permissionAsked) {
         _permissionAsked = true;
@@ -78,9 +107,27 @@ class RestTimer extends Notifier<DateTime?> {
     }();
   }
 
+  /// Продлевает текущий отсчёт, не меняя полную длительность кольца сильнее нужного.
+  void extend(int seconds) {
+    final end = state;
+    if (end == null) return start(seconds);
+    final left = end.difference(DateTime.now()).inSeconds;
+    if (left <= 0) return start(seconds);
+    final newEnd = end.add(Duration(seconds: seconds));
+    totalSec += seconds;
+    state = newEnd;
+    _persist(RestTimerSnapshot(end: newEnd, totalSec: totalSec).encode());
+    NotificationService.instance.scheduleRestEnd(newEnd);
+  }
+
   void stop() {
     state = null;
+    _persist(null);
     NotificationService.instance.cancelRest();
+  }
+
+  void _persist(String? value) {
+    ref.read(appStateProvider).set(stateRestTimer, value).catchError((_) {});
   }
 }
 

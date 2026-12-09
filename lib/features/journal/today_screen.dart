@@ -4,12 +4,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/app_state.dart';
 import '../../data/database.dart';
+import '../../data/journal_repo.dart';
 import '../../domain/dates.dart';
+import '../../domain/strength.dart';
 import '../../providers.dart';
 import '../common.dart';
 import '../data/data_screen.dart';
 import '../motion.dart';
 import '../recommendations/recommendations.dart';
+import 'session_screen.dart' show RestTimerBar;
 import 'package:trainlog/i18n.dart';
 
 /// Главный экран журнала: тренировка дня, незавершённая сессия, свободная тренировка, история.
@@ -56,8 +59,17 @@ class TodayScreen extends ConsumerWidget {
                     ListTile(
                       leading: const Icon(Icons.play_arrow),
                       title: Text(tr('Незавершённая тренировка')),
-                      subtitle: Text(tr('Начата {0}', [ruDate(parseYmd(inProgress.date))])),
+                      subtitle: Text(_inProgressLine(
+                        inProgress,
+                        ref.watch(sessionExercisesProvider(inProgress.id)).value ?? const <SessionExerciseView>[],
+                      )),
                     ),
+                    // Отдых продолжает идти, пока вы на других экранах.
+                    if (ref.watch(restTimerProvider) != null)
+                      const Padding(
+                        padding: EdgeInsets.fromLTRB(12, 0, 12, 8),
+                        child: ClipRRect(borderRadius: BorderRadius.all(Radius.circular(12)), child: RestTimerBar()),
+                      ),
                     Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       child: SizedBox(
@@ -74,11 +86,29 @@ class TodayScreen extends ConsumerWidget {
             ),
           if (program == null)
             Card(
-              child: ListTile(
-                leading: Icon(Icons.info_outline),
-                title: Text(tr('Нет активной программы')),
-                subtitle: Text(tr('Создайте программу на вкладке «План» и сделайте её активной — '
-                    'тренировки дня будут предзаполняться из плана.')),
+              child: Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  children: [
+                    ListTile(
+                      leading: const Icon(Icons.info_outline),
+                      title: Text(tr('Нет активной программы')),
+                      subtitle: Text(tr('Создайте программу на вкладке «План» и сделайте её активной — '
+                          'тренировки дня будут предзаполняться из плана.')),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.tonalIcon(
+                          icon: const Icon(Icons.calendar_month),
+                          label: Text(tr('Открыть программы')),
+                          onPressed: () => context.push('/section/plan'),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             )
           else if (week == null)
@@ -149,6 +179,13 @@ class TodayScreen extends ConsumerWidget {
       ),
     );
   }
+}
+
+/// Строка незавершённой тренировки: дата и сколько рабочих подходов закрыто.
+String _inProgressLine(WorkoutSession s, List<SessionExerciseView> exercises) {
+  final p = sessionProgress([for (final e in exercises) for (final x in e.sets) setBrief(x)]);
+  final started = tr('Начата {0}', [ruDate(parseYmd(s.date))]);
+  return p.total == 0 ? started : '$started · ${tr('Подходы {0} из {1}', [p.closed, p.total])}';
 }
 
 /// Предупреждение о перетренированности по последней закрытой неделе.

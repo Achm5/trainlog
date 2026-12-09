@@ -82,6 +82,7 @@ class SessionScreen extends ConsumerWidget {
                 if (await confirm(context, tr('Удалить тренировку?'), message: tr('Все подходы этой сессии будут удалены.'))) {
                   await journal.deleteSession(sessionId);
                   await NotificationService.instance.cancelWorkout();
+                  ref.read(restTimerProvider.notifier).stop();
                   if (context.mounted) Navigator.of(context).pop();
                 }
               }
@@ -417,7 +418,25 @@ class _ExerciseCard extends ConsumerWidget {
                   HapticFeedback.mediumImpact();
                   final record = await journal.completeAsPlanned(s.id, targetRir: plan?.targetRir);
                   startRest();
-                  if (record != null && context.mounted) showRecordCelebration(context, trName(view.exercise.name), record);
+                  if (!context.mounted) return;
+                  if (record != null) {
+                    showRecordCelebration(context, trName(view.exercise.name), record);
+                  } else {
+                    // Быстрая отмена случайного нажатия: подход возвращается в «не выполнен».
+                    ScaffoldMessenger.of(context)
+                      ..hideCurrentSnackBar()
+                      ..showSnackBar(SnackBar(
+                        duration: const Duration(seconds: 4),
+                        content: Text(tr('{0}: подход отмечен по плану', [trName(view.exercise.name)])),
+                        action: SnackBarAction(
+                          label: tr('Отменить'),
+                          onPressed: () {
+                            journal.resetSet(s.id);
+                            if (timerEnabled) ref.read(restTimerProvider.notifier).stop();
+                          },
+                        ),
+                      ));
+                  }
                 },
                 onEdit: () async {
                   final saved = await showModalBottomSheet<SetSaveResult>(
@@ -525,15 +544,26 @@ class _SetRow extends StatelessWidget {
                         style: done ? t.titleMedium : t.titleMedium?.copyWith(color: Theme.of(context).hintColor)),
                   ),
                   if (done && (status != null || set.weightReduced || set.note != null || set.isWarmup || isRecord))
-                    Text(
-                      [
-                        if (isRecord) tr('рекорд 1ПМ {0} кг', [formatKg((set.e1rmKg! * 10).round() / 10)]),
-                        if (set.isWarmup) tr('разминка'),
-                        if (status != null) status.label.toLowerCase(),
-                        if (set.weightReduced) tr('вес снижен'),
-                        if (set.note != null) set.note!,
-                      ].join(' · '),
-                      style: t.bodySmall,
+                    Row(
+                      children: [
+                        if (status != null && !set.isWarmup)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: Icon(_statusIcon(status), size: 14, color: statusColor(status, context)),
+                          ),
+                        Flexible(
+                          child: Text(
+                            [
+                              if (isRecord) tr('рекорд 1ПМ {0} кг', [formatKg((set.e1rmKg! * 10).round() / 10)]),
+                              if (set.isWarmup) tr('разминка'),
+                              if (status != null) status.label.toLowerCase(),
+                              if (set.weightReduced) tr('вес снижен'),
+                              if (set.note != null) set.note!,
+                            ].join(' · '),
+                            style: t.bodySmall,
+                          ),
+                        ),
+                      ],
                     ),
                 ],
               ),
@@ -674,6 +704,7 @@ class _SetEditorState extends ConsumerState<SetEditor> {
               onChanged: (v) => setState(() => _reps = v.round()),
             ),
             const SizedBox(height: 8),
+            if (!_warmup && s.plannedReps != null) _StatusPreview(set: s, weightKg: _weight, reps: _reps),
             if (!_warmup) ...[
               Align(alignment: Alignment.centerLeft, child: Text(tr('RIR — повторов в запасе'), style: Theme.of(context).textTheme.labelLarge)),
               const SizedBox(height: 4),
@@ -742,6 +773,63 @@ class _SetEditorState extends ConsumerState<SetEditor> {
     );
   }
 }
+
+/// Каким будет статус подхода с введёнными весом и повторами. Сниженный вес
+/// пересчитывается в повторы на плановом весе, поэтому вес 0 не даёт «выполнено».
+class _StatusPreview extends StatelessWidget {
+  const _StatusPreview({required this.set, required this.weightKg, required this.reps});
+  final SetLog set;
+  final double weightKg;
+  final int reps;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = setStatus(
+      plannedRepsMin: set.plannedReps,
+      actualReps: reps,
+      plannedWeightKg: set.plannedWeightKg,
+      actualWeightKg: weightKg,
+    );
+    if (status == null) return const SizedBox.shrink();
+    final reduced = isWeightReduced(set.plannedWeightKg, weightKg);
+    final color = statusColor(status, context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color.withValues(alpha: 0.5)),
+        ),
+        child: Row(
+          children: [
+            Icon(_statusIcon(status), color: color, size: 20),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                reduced
+                    ? tr('Засчитается: {0} — вес ниже плана', [status.label.toLowerCase()])
+                    : tr('Засчитается: {0}', [status.label.toLowerCase()]),
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Значок статуса: цвет — не единственный носитель информации.
+IconData _statusIcon(SetStatus s) => switch (s) {
+      SetStatus.done => Icons.check_circle,
+      SetStatus.minorMiss => Icons.check_circle_outline,
+      SetStatus.partial => Icons.adjust,
+      SetStatus.failed => Icons.cancel,
+      SetStatus.skipped => Icons.remove_circle_outline,
+    };
 
 class _Stepper extends StatelessWidget {
   const _Stepper({
@@ -855,7 +943,7 @@ class _RestTimerBarState extends ConsumerState<RestTimerBar> {
             ),
             if (!over)
               TextButton(
-                onPressed: () => ref.read(restTimerProvider.notifier).start(left + 30),
+                onPressed: () => ref.read(restTimerProvider.notifier).extend(30),
                 child: Text(tr('+30 с')),
               ),
             TextButton(onPressed: () => ref.read(restTimerProvider.notifier).stop(), child: Text(over ? tr('Закрыть') : tr('Стоп'))),

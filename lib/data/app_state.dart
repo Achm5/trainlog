@@ -65,3 +65,10 @@ const stateLang = 'lang';
 
 /// Единицы веса: 'kg' или 'lb'.
 const stateUnits = 'units';
+
+/// Таймер отдыха: «момент окончания в мс,длительность в с». Нужен, чтобы отсчёт
+/// не сбрасывался при выходе с экрана тренировки и перезапуске приложения.
+const stateRestTimer = 'rest_timer';
+
+/// Порядок справочника упражнений: 'alpha' (по умолчанию) или 'muscle'.
+const stateExerciseSort = 'exercise_sort';

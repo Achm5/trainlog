@@ -4,7 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/analytics_repo.dart';
 import '../../domain/dates.dart';
+import '../../domain/analytics.dart';
 import '../../domain/planning.dart';
+import '../../domain/strength.dart';
+import '../common.dart';
 import '../../providers.dart';
 import '../../data/database.dart';
 import 'analytics_charts.dart';
@@ -41,6 +44,19 @@ final _statsProvider = StreamProvider.family<List<ExerciseStatView>, AnalyticsRa
 final _volumeProvider = StreamProvider.family<List<WeeklyMuscleVolumeRow>, AnalyticsRange>(
     (ref, r) => ref.watch(analyticsRepoProvider).watchMuscleVolume(fromYmd: r.from, toYmd: r.to));
 
+final _skippedProvider = StreamProvider.family<List<SkippedSetsRow>, AnalyticsRange>(
+    (ref, r) => ref.watch(analyticsRepoProvider).watchSkippedSets(fromYmd: r.from, toYmd: r.to));
+
+/// Пропущенные тренировки активной программы; пересчитываются при изменении журнала.
+final _missedProvider = FutureProvider.autoDispose.family<List<MissedWorkout>, int>((ref, programId) {
+  ref.watch(historyProvider);
+  return ref.watch(analyticsRepoProvider).missedWorkouts(programId, today());
+});
+
+/// Плановые подходы на группы мышц за неделю активной программы.
+final _plannedVolumeProvider = FutureProvider.autoDispose.family<Map<int, double>, (int, String)>(
+    (ref, key) => ref.watch(analyticsRepoProvider).plannedMuscleSets(key.$1, key.$2));
+
 const chartPalette = [
   Color(0xFFEF233C),
   Color(0xFFD9822B),
@@ -65,6 +81,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
   Set<int>? _selected;
   int? _dipsExerciseId;
   int? _muscleId;
+  String? _volumeWeek;
 
   AnalyticsRange _range() {
     final now = today();
@@ -134,14 +151,27 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     }
 
     // ---- План ----
+    final skippedRows = ref.watch(_skippedProvider(range)).value ?? const <SkippedSetsRow>[];
+    final activeProgram = ref.watch(activeProgramProvider).value;
+    final missedAll = activeProgram == null
+        ? const <MissedWorkout>[]
+        : ref.watch(_missedProvider(activeProgram.id)).value ?? const <MissedWorkout>[];
+    final missed = [
+      for (final m in missedAll)
+        if ((range.from == null || m.weekStart.compareTo(range.from!) >= 0) &&
+            (range.to == null || m.weekStart.compareTo(range.to!) <= 0))
+          m,
+    ];
     var done = 0, partial = 0, failed = 0;
     for (final r in rows) {
       done += r.stat.setsDone;
       partial += r.stat.setsPartial;
       failed += r.stat.setsFailed;
     }
-    final totalSets = done + partial + failed;
-    final donePct = totalSets == 0 ? null : done / totalSets * 100;
+    final skipped = skippedRows.fold<int>(0, (a, r) => a + r.sets);
+    final adherence = PlanAdherence(done: done, partial: partial, failed: failed, skipped: skipped);
+    final totalSets = adherence.total;
+    final donePct = adherence.donePct;
 
     // ---- Сводка ----
     final sessions = history
@@ -262,11 +292,21 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
         return empty(tr('Нет данных об объёме за период. Они появятся после завершённой тренировки.'));
       }
       final weeks = continuousWeeks(rows.map((r) => r.stat.weekStart));
-      final lastWeek = volume.map((v) => v.weekStart).reduce((a, b) => a.compareTo(b) > 0 ? a : b);
-      final lastByGroup = {for (final v in volume.where((v) => v.weekStart == lastWeek)) v.muscleGroupId: v};
+      final volumeWeeks = volume.map((v) => v.weekStart).toSet().toList()..sort();
+      final shownWeek = volumeWeeks.contains(_volumeWeek) ? _volumeWeek! : volumeWeeks.last;
+      final byGroup = {for (final v in volume.where((v) => v.weekStart == shownWeek)) v.muscleGroupId: v};
+      final planned = activeProgram == null
+          ? const <int, double>{}
+          : ref.watch(_plannedVolumeProvider((activeProgram.id, shownWeek))).value ?? const <int, double>{};
+      final current = shownWeek == ymd(weekStart(today()));
+      // Группы без факта и без плана не показываем, чтобы список не был длинным и пустым.
+      final shownGroups = [
+        for (final g in groups)
+          if ((byGroup[g.id]?.sets ?? 0) > 0 || (planned[g.id] ?? 0) > 0) g,
+      ];
       var low = 0, ok = 0, high = 0;
-      for (final g in groups) {
-        final sets = lastByGroup[g.id]?.sets ?? 0;
+      for (final g in shownGroups) {
+        final sets = byGroup[g.id]?.sets ?? 0;
         if (sets < g.targetSetsMin) {
           low++;
         } else if (sets > g.targetSetsMax) {
@@ -275,25 +315,59 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           ok++;
         }
       }
-      final group = groups.firstWhere((g) => g.id == _muscleId, orElse: () => groups.first);
+      final plannedTotal = planned.values.fold<double>(0, (a, b) => a + b);
+      final factTotal = [for (final g in shownGroups) byGroup[g.id]?.sets ?? 0.0].fold<double>(0, (a, b) => a + b);
+      final group = groups.firstWhere((g) => g.id == _muscleId, orElse: () => shownGroups.firstOrNull ?? groups.first);
       return ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          headline(tr('Неделя с {0}: в целевом коридоре {1} из {2} групп, '
-              'ниже — {3}, выше — {4}.', [ruDate(parseYmd(lastWeek)), ok, groups.length, low, high]), icon: Icons.stacked_bar_chart),
+          headline(
+            [
+              tr('Неделя с {0}: в целевом коридоре {1} из {2} групп, '
+                  'ниже — {3}, выше — {4}.', [ruDate(parseYmd(shownWeek)), ok, shownGroups.length, low, high]),
+              if (plannedTotal > 0)
+                tr('По плану {0} подходов, сделано {1}.', [formatNum(plannedTotal), formatNum(factTotal)]),
+              if (current) tr('Неделя ещё идёт.'),
+            ].join(' '),
+            icon: Icons.stacked_bar_chart,
+          ),
           const SizedBox(height: 8),
-          Text(tr('Рабочие подходы за неделю по группам мышц'), style: t.titleMedium),
-          Text(tr('Светлая зона — целевой коридор. Нажмите на группу, чтобы увидеть её динамику.'), style: t.bodySmall),
+          Row(
+            children: [
+              Expanded(child: Text(tr('Рабочие подходы за неделю по группам мышц'), style: t.titleMedium)),
+              if (volumeWeeks.length > 1)
+                DropdownButton<String>(
+                  value: shownWeek,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final w in volumeWeeks.reversed)
+                      DropdownMenuItem(value: w, child: Text(tr('с {0}', [ruDate(parseYmd(w)).substring(0, 5)]))),
+                  ],
+                  onChanged: (w) => setState(() => _volumeWeek = w),
+                ),
+            ],
+          ),
+          Text(
+              planned.isEmpty
+                  ? tr('Светлая зона — целевой коридор. Нажмите на группу, чтобы увидеть её динамику.')
+                  : tr('Светлая зона — целевой коридор, вертикальная метка — план недели. Нажмите на группу, чтобы увидеть её динамику.'),
+              style: t.bodySmall),
           const SizedBox(height: 4),
-          for (final g in groups)
+          for (final g in shownGroups)
             _VolumeRow(
               group: g,
-              sets: lastByGroup[g.id]?.sets ?? 0,
+              sets: byGroup[g.id]?.sets ?? 0,
+              planned: planned[g.id],
               selected: g.id == group.id,
               onTap: () => setState(() => _muscleId = g.id),
             ),
           const SizedBox(height: 4),
-          legend([(colorGood, tr('в коридоре')), (colorWarn, tr('ниже цели')), (colorBad, tr('выше цели'))]),
+          legend([
+            (colorGood, tr('в коридоре')),
+            (colorWarn, tr('ниже цели')),
+            (colorBad, tr('выше цели')),
+            if (planned.isNotEmpty) (scheme.onSurface, tr('план')),
+          ]),
           const Divider(height: 28),
           Text(tr('{0}: подходы по неделям', [trName(group.name)]), style: t.titleMedium),
           Text(tr('Пунктир — коридор {0}–{1} подходов.', [group.targetSetsMin, group.targetSetsMax]), style: t.bodySmall),
@@ -309,41 +383,87 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
 
     // ================= Вкладка «План» =================
     Widget planTab() {
-      if (totalSets == 0) return empty(tr('Нет подходов по плану за период. Свободные тренировки сюда не попадают.'));
-      String share(int n) => '${(n / totalSets * 100).round()}%';
+      if (totalSets == 0 && missed.isEmpty) {
+        return empty(tr('Нет подходов по плану за период. Свободные тренировки сюда не попадают.'));
+      }
+      String share(int n) => totalSets == 0 ? '0%' : '${(n / totalSets * 100).round()}%';
+      final skippedByExercise = <int, (String, int)>{};
+      for (final r in skippedRows) {
+        final prev = skippedByExercise[r.exercise.id];
+        skippedByExercise[r.exercise.id] = (trName(r.exercise.name), (prev?.$2 ?? 0) + r.sets);
+      }
+      final skippedList = skippedByExercise.values.toList()..sort((a, b) => b.$2.compareTo(a.$2));
+      final missedSets = missed.fold<int>(0, (a, m) => a + m.sets);
+      final skipColor = statusColor(SetStatus.skipped, context);
       return ListView(
         padding: const EdgeInsets.all(12),
         children: [
-          headline(
-            tr('По плану выполнено {0} подходов из {1}; частично — {2}, провалено — {3}.', [share(done), totalSets, share(partial), share(failed)]),
-            icon: Icons.fact_check_outlined,
-            color: donePct! >= 80 ? colorGood : (donePct >= 60 ? colorWarn : colorBad),
-          ),
-          const SizedBox(height: 8),
-          ClipRRect(
-            borderRadius: BorderRadius.circular(8),
-            child: SizedBox(
-              height: 18,
-              child: Row(
-                children: [
-                  if (done > 0) Expanded(flex: done, child: Container(color: colorGood)),
-                  if (partial > 0) Expanded(flex: partial, child: Container(color: colorWarn)),
-                  if (failed > 0) Expanded(flex: failed, child: Container(color: colorBad)),
-                ],
+          if (totalSets > 0) ...[
+            headline(
+              tr('Выполнено {0} подходов плана из {1} ({2}); частично — {3}, провал — {4}, пропущено — {5}.',
+                  [done, totalSets, share(done), partial, failed, skipped]),
+              icon: Icons.fact_check_outlined,
+              color: donePct! >= 80 ? colorGood : (donePct >= 60 ? colorWarn : colorBad),
+            ),
+            const SizedBox(height: 8),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: SizedBox(
+                height: 18,
+                child: Row(
+                  children: [
+                    if (done > 0) Expanded(flex: done, child: Container(color: colorGood)),
+                    if (partial > 0) Expanded(flex: partial, child: Container(color: colorWarn)),
+                    if (failed > 0) Expanded(flex: failed, child: Container(color: colorBad)),
+                    if (skipped > 0) Expanded(flex: skipped, child: Container(color: skipColor)),
+                  ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 8),
-          legend([
-            (colorGood, tr('выполнено: {0}', [done])),
-            (colorWarn, tr('частично (недобор 3–5): {0}', [partial])),
-            (colorBad, tr('провал (недобор 6+): {0}', [failed])),
-          ]),
-          const Divider(height: 28),
-          Text(tr('Доля подходов по статусам по неделям, %'), style: t.titleMedium),
-          Text(tr('Чем больше зелёного, тем точнее план попадает в ваши силы.'), style: t.bodySmall),
-          const SizedBox(height: 8),
-          SizedBox(height: 200, child: AdherenceChart(rows: rows)),
+            const SizedBox(height: 8),
+            legend([
+              (colorGood, tr('выполнено: {0}', [done])),
+              (colorWarn, tr('частично (недобор 3–5): {0}', [partial])),
+              (colorBad, tr('провал (недобор 6+): {0}', [failed])),
+              (skipColor, tr('пропущено: {0}', [skipped])),
+            ]),
+          ],
+          if (skippedList.isNotEmpty || missed.isNotEmpty) ...[
+            const Divider(height: 28),
+            Text(tr('Пропущенные подходы'), style: t.titleMedium),
+            Text(tr('Подходы, отмеченные пропущенными или не сделанные до завершения тренировки.'), style: t.bodySmall),
+            const SizedBox(height: 4),
+            if (skippedList.isEmpty)
+              Padding(padding: const EdgeInsets.all(8), child: Text(tr('В проведённых тренировках пропусков нет.'))),
+            for (final (name, n) in skippedList.take(8))
+              ListTile(
+                dense: true,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                leading: Icon(Icons.remove_circle_outline, color: skipColor),
+                title: Text(name),
+                trailing: Text(tr('{0} подх.', [n]), style: t.titleSmall),
+              ),
+            if (missed.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(tr('Пропущенные тренировки: {0} ({1} подх. плана)', [missed.length, missedSets]), style: t.titleSmall),
+              for (final m in missed.reversed.take(8))
+                ListTile(
+                  dense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+                  leading: Icon(Icons.event_busy, color: skipColor),
+                  title: Text(tr('Неделя {0} · {1}', [m.weekNo, weekdayFull[m.weekday - 1]])),
+                  subtitle: Text(tr('с {0}', [ruDate(parseYmd(m.weekStart))])),
+                  trailing: Text(tr('{0} подх.', [m.sets]), style: t.titleSmall),
+                ),
+            ],
+          ],
+          if (totalSets > 0) ...[
+            const Divider(height: 28),
+            Text(tr('Доля подходов по статусам по неделям, %'), style: t.titleMedium),
+            Text(tr('Чем больше зелёного, тем точнее план попадает в ваши силы. Серое — пропуски.'), style: t.bodySmall),
+            const SizedBox(height: 8),
+            SizedBox(height: 200, child: AdherenceChart(rows: rows, skipped: skippedRows)),
+          ],
         ],
       );
     }
@@ -453,9 +573,10 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
 
 /// Строка объёма группы мышц: столбик подходов на фоне целевого коридора.
 class _VolumeRow extends StatelessWidget {
-  const _VolumeRow({required this.group, required this.sets, required this.selected, required this.onTap});
+  const _VolumeRow({required this.group, required this.sets, required this.selected, required this.onTap, this.planned});
   final MuscleGroup group;
   final double sets;
+  final double? planned;
   final bool selected;
   final VoidCallback onTap;
 
@@ -463,7 +584,7 @@ class _VolumeRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final t = Theme.of(context).textTheme;
-    final scaleMax = [group.targetSetsMax * 1.3, sets * 1.05, 1.0].reduce((a, b) => a > b ? a : b);
+    final scaleMax = [group.targetSetsMax * 1.3, sets * 1.05, (planned ?? 0) * 1.05, 1.0].reduce((a, b) => a > b ? a : b);
     final color = sets < group.targetSetsMin ? colorWarn : (sets > group.targetSetsMax ? colorBad : colorGood);
     return InkWell(
       onTap: onTap,
@@ -476,7 +597,7 @@ class _VolumeRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            SizedBox(width: 118, child: Text(trName(group.name), style: t.bodyMedium, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            SizedBox(width: 104, child: Text(trName(group.name), style: t.bodyMedium, maxLines: 1, overflow: TextOverflow.ellipsis)),
             Expanded(
               child: LayoutBuilder(builder: (context, c) {
                 final w = c.maxWidth;
@@ -509,14 +630,32 @@ class _VolumeRow extends StatelessWidget {
                           decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(3)),
                         ),
                       ),
+                      if (planned != null && planned! > 0)
+                        Positioned(
+                          left: (x(planned!) - 1.5).clamp(0, w - 3).toDouble(),
+                          top: 0,
+                          bottom: 0,
+                          width: 3,
+                          child: Container(
+                            decoration: BoxDecoration(color: scheme.onSurface, borderRadius: BorderRadius.circular(2)),
+                          ),
+                        ),
                     ],
                   ),
                 );
               }),
             ),
             SizedBox(
-              width: 44,
-              child: Text(formatNum(sets), textAlign: TextAlign.right, style: t.titleSmall?.copyWith(color: color)),
+              width: 64,
+              child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: formatNum(sets), style: t.titleSmall?.copyWith(color: color)),
+                  if (planned != null && planned! > 0)
+                    TextSpan(text: ' / ${formatNum(planned!)}', style: t.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                ]),
+                textAlign: TextAlign.right,
+                maxLines: 1,
+              ),
             ),
           ],
         ),
